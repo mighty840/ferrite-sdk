@@ -149,8 +149,40 @@ impl FaultRecord {
         }
     }
 
+    /// The record without R0 to R12 and the stack words: what is left is the
+    /// fault type, PC, LR, xPSR, SP and the fault status and address registers.
+    #[cfg_attr(not(any(test, feature = "fault-addresses-only")), allow(dead_code))]
+    fn addresses_only(&self) -> Self {
+        Self {
+            frame: ExceptionFrame {
+                lr: self.frame.lr,
+                pc: self.frame.pc,
+                xpsr: self.frame.xpsr,
+                ..ExceptionFrame::zeroed()
+            },
+            extended: ExtendedRegisters {
+                sp: self.extended.sp,
+                ..ExtendedRegisters::zeroed()
+            },
+            stack_snapshot: [0; 16],
+            ..*self
+        }
+    }
+
     /// Serialize the fault record to a byte buffer. Returns number of bytes written.
+    ///
+    /// Every upload goes through here. With the `fault-addresses-only` feature
+    /// R0 to R12 and the stack words are written as zeros; the layout stays the
+    /// same, so servers need no change.
     pub fn serialize_to(&self, out: &mut [u8]) -> usize {
+        #[cfg(feature = "fault-addresses-only")]
+        let this = &self.addresses_only();
+        #[cfg(not(feature = "fault-addresses-only"))]
+        let this = self;
+        this.write_to(out)
+    }
+
+    fn write_to(&self, out: &mut [u8]) -> usize {
         // 1B fault_type + 32B frame + 36B extended + 64B stack + 16B fault regs = 149
         let mut pos = 0;
 
@@ -406,6 +438,55 @@ mod tests {
         let len = record.serialize_to(&mut buf);
         assert_eq!(len, 149);
         assert_eq!(buf[0], FaultType::HardFault as u8);
+    }
+
+    /// Offsets of the words in a serialized record that are not zero.
+    fn nonzero_words(buf: &[u8]) -> std::vec::Vec<usize> {
+        (1..149)
+            .step_by(4)
+            .filter(|&at| buf[at..at + 4] != [0; 4])
+            .collect()
+    }
+
+    /// Every field differs from zero, so a field that is kept shows up.
+    fn full_record() -> FaultRecord {
+        let mut record = FaultRecord::default_for_test();
+        record.mmfar = 0x2000_8004;
+        record.bfar = 0x4000_0000;
+        record
+    }
+
+    // LR, PC, xPSR, SP, CFSR, HFSR, MMFAR, BFAR
+    const ADDRESS_WORDS: [usize; 8] = [21, 25, 29, 65, 133, 137, 141, 145];
+
+    #[test]
+    fn addresses_only_keeps_no_data_registers_and_no_stack() {
+        let record = full_record();
+        let (mut full, mut cut) = ([0u8; 149], [0u8; 149]);
+        assert_eq!(record.write_to(&mut full), 149);
+        assert_eq!(record.addresses_only().write_to(&mut cut), 149);
+        assert_eq!(nonzero_words(&cut), ADDRESS_WORDS);
+        assert_eq!(cut[0], full[0]);
+        for at in ADDRESS_WORDS {
+            assert_eq!(cut[at..at + 4], full[at..at + 4]);
+        }
+    }
+
+    #[test]
+    fn uploads_follow_the_feature() {
+        let mut encoder = crate::chunks::ChunkEncoder::new();
+        let mut words = 0;
+        encoder.encode_fault(&full_record(), |chunk| {
+            let decoded = crate::chunks::ChunkDecoder::decode(chunk).unwrap();
+            words = nonzero_words(&decoded.payload).len();
+        });
+        let all = 37;
+        let expected = if cfg!(feature = "fault-addresses-only") {
+            ADDRESS_WORDS.len()
+        } else {
+            all
+        };
+        assert_eq!(words, expected);
     }
 
     #[test]

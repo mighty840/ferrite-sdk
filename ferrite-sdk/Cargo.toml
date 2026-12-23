@@ -14,6 +14,10 @@ defmt = ["dep:defmt"]
 embassy = []
 postcard-encoding = ["dep:postcard", "dep:serde"]
 encryption = ["dep:aes", "dep:ccm"]
+# Send crash reports without general-purpose registers and stack words, which
+# can hold anything the firmware works with (keys, names). A feature, so that
+# any crate in the build can only make reports stricter.
+fault-addresses-only = []
 usb-cdc = ["dep:embassy-usb", "embassy"]
 http = ["dep:reqwless", "dep:embedded-io-async", "ota-manifest", "embassy"]
 # Signed OTA manifest format and verification (no_std, no alloc); also
