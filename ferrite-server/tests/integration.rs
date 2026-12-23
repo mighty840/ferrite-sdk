@@ -1352,6 +1352,38 @@ async fn evidence_is_for_admins_and_auditors_only() {
 }
 
 #[tokio::test]
+async fn admin_paths_are_for_admins_only() {
+    let base = spawn_server_with_env(vec![(
+        "BASIC_AUTH_USERS",
+        "audit:a1:auditor,view:v1:viewer,prov:p1:provisioner",
+    )])
+    .await;
+    let client = Client::new();
+    let get = |path: &str, user: &str, pass: &str| {
+        let req = client
+            .get(format!("{base}{path}"))
+            .basic_auth(user, Some(pass));
+        async move { req.send().await.unwrap().status() }
+    };
+
+    for path in ["/admin/backup", "/admin/retention"] {
+        assert_eq!(get(path, "admin", "admin").await, StatusCode::OK, "{path}");
+        for (user, pass) in [("view", "v1"), ("prov", "p1"), ("audit", "a1")] {
+            assert_eq!(
+                get(path, user, pass).await,
+                StatusCode::FORBIDDEN,
+                "{user} {path}"
+            );
+        }
+    }
+
+    // Groups and firmware stay readable: the dashboard shows them to everyone.
+    for path in ["/groups", "/ota/firmware"] {
+        assert_eq!(get(path, "view", "v1").await, StatusCode::OK, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn device_type_comes_from_device_info() {
     use ferrite_sdk::chunks::{ChunkEncoder, DeviceType};
 

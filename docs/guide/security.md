@@ -112,7 +112,7 @@ Four roles control what authenticated users can do:
 | **Provisioner** | Yes | Yes | No | No | No |
 | **Admin** | Yes | Yes | Yes | Yes | Yes |
 
-Admin paths include `/admin/*`, `/groups/*`, and `/ota/*`. The [evidence log](/guide/evidence-log) (`/evidence/*`) is readable by admins and auditors only. The auditor role is meant for an external auditor: it can read the evidence log and nothing else.
+Admin paths are everything under `/admin/*`, including the database backup, and creating or changing anything under `/groups/*` and `/ota/*`. Viewers and provisioners can read groups, firmware and campaigns. The [evidence log](/guide/evidence-log) (`/evidence/*`) is readable by admins and auditors only. The auditor role is meant for an external auditor: it can read the evidence log and nothing else.
 
 ### Adding users (Basic auth)
 
