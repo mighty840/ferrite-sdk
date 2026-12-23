@@ -54,6 +54,26 @@ Gateways forward sealed chunks unchanged and never hold device keys. The server 
 
 **Wire format:** see [Encrypted chunks](/reference/chunk-format#encrypted-chunks).
 
+## What a crash report contains
+
+A crash report holds the processor's registers and the first 64 bytes of the stack, as they were when the firmware crashed. These can hold whatever the firmware was working with at that moment, including part of a key or a name.
+
+Firmware that handles such data can leave them out:
+
+```toml
+ferrite-sdk = { git = "https://github.com/mighty840/ferrite-sdk", features = ["cortex-m", "fault-addresses-only"] }
+```
+
+| Sent | Sent as zero |
+|---|---|
+| Fault type, PC, LR, xPSR, SP, CFSR, HFSR, MMFAR, BFAR | R0 to R12, the 16 stack words |
+
+The crash still resolves to a function and a line, and crashes are grouped as before. The chunk format doesn't change, so the server needs no update.
+
+- LR and the address registers are sent as the processor had them. After a jump or an access through a corrupted pointer, PC, MMFAR or BFAR is that pointer's value, and compiled code sometimes uses LR for data. So a report can still carry a few such bytes.
+- The full record stays in retained RAM until the upload, and `last_fault()` returns it, so you can still inspect it on the device.
+- Trace and metrics aren't affected: don't log secrets.
+
 ## Authentication
 
 The server supports two authentication modes, selected automatically at startup:

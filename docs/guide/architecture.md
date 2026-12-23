@@ -128,6 +128,7 @@ The HardFault handler does **not** use the critical section -- it writes directl
 | `cortex-m` | Enables the HardFault handler, pulls in `cortex-m` and `cortex-m-rt` |
 | `defmt` | Enables the `defmt_sink` module that captures defmt output into the TraceBuffer |
 | `embassy` | Enables `AsyncChunkTransport` trait and async upload in `UploadManager` |
+| `fault-addresses-only` | Sends crash reports without R0 to R12 and the stack words, see [Security](/guide/security#what-a-crash-report-contains) |
 | `postcard` | Enables optional postcard-based serialization (alternative to hand-rolled encoding) |
 | `usb-cdc` | USB CDC transport via `embassy-usb` |
 | `http` | WiFi/HTTP transport via `reqwless` + `embedded-io-async` |
