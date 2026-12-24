@@ -7,6 +7,8 @@
 //! - Device-facing OTA reads (`GET /ota/targets/:device_id`,
 //!   `GET /ota/firmware/:id/{download,manifest}`): `X-API-Key` when an ingest
 //!   key is configured, otherwise user auth
+//! - `/admin/*` routes: admin users only, reads included (the backup is the
+//!   whole database)
 //! - All other routes (`/devices`, etc.): require user auth
 
 use axum::{
@@ -113,8 +115,7 @@ pub async fn require_auth(
             let is_write =
                 method == Method::POST || method == Method::PUT || method == Method::PATCH;
             let is_delete = method == Method::DELETE;
-            let is_admin_path = path.starts_with("/admin")
-                || path.starts_with("/groups")
+            let is_admin_write_path = path.starts_with("/groups")
                 || path.starts_with("/ota")
                 || path.starts_with("/evidence");
             let is_evidence = path == "/evidence" || path.starts_with("/evidence/");
@@ -135,6 +136,14 @@ pub async fn require_auth(
                     .into_response();
             }
 
+            if path.starts_with("/admin") && !claims.role.can_admin() {
+                return (
+                    StatusCode::FORBIDDEN,
+                    "Insufficient permissions: admin role required",
+                )
+                    .into_response();
+            }
+
             if is_delete && !claims.role.can_admin() {
                 return (
                     StatusCode::FORBIDDEN,
@@ -143,7 +152,7 @@ pub async fn require_auth(
                     .into_response();
             }
 
-            if is_write && is_admin_path && !claims.role.can_admin() {
+            if is_write && is_admin_write_path && !claims.role.can_admin() {
                 return (
                     StatusCode::FORBIDDEN,
                     "Insufficient permissions: admin role required",
