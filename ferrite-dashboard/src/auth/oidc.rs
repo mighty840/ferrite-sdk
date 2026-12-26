@@ -16,7 +16,6 @@ pub struct OidcClient {
     pub client_id: String,
     pub authority: String,
     pub redirect_uri: String,
-    code_verifier: Option<String>,
 }
 
 impl OidcClient {
@@ -25,7 +24,6 @@ impl OidcClient {
             client_id: client_id.to_string(),
             authority: authority.trim_end_matches('/').to_string(),
             redirect_uri: redirect_uri.to_string(),
-            code_verifier: None,
         }
     }
 
@@ -67,10 +65,9 @@ impl OidcClient {
     }
 
     /// Start the OIDC login flow by redirecting to the authorization endpoint.
-    pub async fn start_login(&mut self) {
+    pub async fn start_login(&self) {
         let verifier = Self::generate_verifier();
         let challenge = Self::compute_challenge(&verifier).await;
-        self.code_verifier = Some(verifier.clone());
 
         // Store verifier in session storage for use after redirect
         if let Some(storage) = web_sys::window()
@@ -80,62 +77,130 @@ impl OidcClient {
             let _ = storage.set_item("ferrite_pkce_verifier", &verifier);
         }
 
-        let auth_url = format!(
-            "{}/authorize?response_type=code&client_id={}&redirect_uri={}&scope=openid%20profile&code_challenge={}&code_challenge_method=S256&state=ferrite",
-            self.authority, self.client_id, self.redirect_uri, challenge
-        );
-
         if let Some(window) = web_sys::window() {
-            let _ = window.location().set_href(&auth_url);
+            let _ = window.location().set_href(&self.login_url(&challenge));
         }
     }
 
+    fn login_url(&self, challenge: &str) -> String {
+        format!(
+            "{}?response_type=code&client_id={}&redirect_uri={}&scope=openid%20profile&code_challenge={}&code_challenge_method=S256&state=ferrite",
+            endpoint(&self.authority, "auth"), self.client_id, self.redirect_uri, challenge
+        )
+    }
+
     /// Exchange the authorization code for tokens.
-    pub async fn handle_callback(&self, code: &str) -> Result<TokenSet, String> {
-        let verifier = if let Some(v) = &self.code_verifier {
-            v.clone()
-        } else if let Some(storage) = web_sys::window()
+    pub async fn handle_callback(&self, code: &str) -> Result<TokenSet, TokenError> {
+        let storage = web_sys::window()
             .and_then(|w| w.session_storage().ok())
             .flatten()
-        {
-            storage
-                .get_item("ferrite_pkce_verifier")
-                .ok()
-                .flatten()
-                .ok_or("No PKCE verifier found in session storage")?
-        } else {
-            return Err("No PKCE verifier available".to_string());
-        };
+            .ok_or_else(|| TokenError::local("Session storage unavailable"))?;
+        let verifier = storage
+            .get_item("ferrite_pkce_verifier")
+            .ok()
+            .flatten()
+            .ok_or_else(|| TokenError::local("This sign-in was not started in this tab"))?;
+        // A verifier is good for one exchange.
+        let _ = storage.remove_item("ferrite_pkce_verifier");
 
-        let token_url = format!("{}/token", self.authority);
-        let params = [
+        self.request_tokens(&[
             ("grant_type", "authorization_code"),
             ("client_id", &self.client_id),
             ("code", code),
             ("redirect_uri", &self.redirect_uri),
             ("code_verifier", &verifier),
-        ];
+        ])
+        .await
+    }
 
-        let client = reqwest::Client::new();
-        let resp = client
-            .post(&token_url)
-            .form(&params)
+    /// Get a new access token with the refresh token.
+    pub async fn refresh(&self, refresh_token: &str) -> Result<TokenSet, TokenError> {
+        self.request_tokens(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", &self.client_id),
+            ("refresh_token", refresh_token),
+        ])
+        .await
+    }
+
+    async fn request_tokens(&self, params: &[(&str, &str)]) -> Result<TokenSet, TokenError> {
+        let resp = reqwest::Client::new()
+            .post(endpoint(&self.authority, "token"))
+            .form(params)
             .send()
             .await
-            .map_err(|e| format!("Token request failed: {}", e))?;
+            .map_err(|e| TokenError::local(format!("Token request failed: {e}")))?;
 
-        if resp.status().is_success() {
-            let token_set: TokenSet = resp
+        let status = resp.status();
+        if status.is_success() {
+            return resp
                 .json()
                 .await
-                .map_err(|e| format!("Failed to parse token response: {}", e))?;
-            Ok(token_set)
-        } else {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            Err(format!("Token exchange failed ({}): {}", status, body))
+                .map_err(|e| TokenError::local(format!("Failed to parse token response: {e}")));
+        }
+        let body = resp.text().await.unwrap_or_default();
+        Err(TokenError {
+            refused: status.is_client_error(),
+            message: format!("Token exchange failed ({status}): {body}"),
+        })
+    }
+}
+
+/// Why there are no tokens.
+#[derive(Debug)]
+pub struct TokenError {
+    /// The provider answered and said no; trying again won't help.
+    pub refused: bool,
+    pub message: String,
+}
+
+impl TokenError {
+    fn local(message: impl Into<String>) -> Self {
+        Self {
+            refused: false,
+            message: message.into(),
         }
     }
+}
+
+/// Keycloak's endpoint `name` for a realm (`<base>/realms/<realm>`), as the
+/// server builds them.
+fn endpoint(authority: &str, name: &str) -> String {
+    format!("{authority}/protocol/openid-connect/{name}")
+}
+
+impl TokenSet {
+    /// The user's name, for display only: the server checks the token.
+    pub fn user_name(&self) -> Option<String> {
+        let payload = self.access_token.split('.').nth(1)?;
+        let claims: serde_json::Value = serde_json::from_slice(&base64url_decode(payload)?).ok()?;
+        ["preferred_username", "name", "email"]
+            .iter()
+            .find_map(|key| claims[*key].as_str().map(String::from))
+    }
+}
+
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0);
+    for c in input.trim_end_matches('=').bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | u32::from(value);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn base64url_encode(input: &[u8]) -> String {
@@ -169,4 +234,48 @@ fn base64_encode(input: &[u8]) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoints_are_keycloaks() {
+        let oidc = OidcClient::new(
+            "ferrite-dashboard",
+            "https://auth.example.com/realms/ferrite/",
+            "https://ferrite.example.com/callback",
+        );
+        assert_eq!(
+            oidc.login_url("abc"),
+            "https://auth.example.com/realms/ferrite/protocol/openid-connect/auth\
+             ?response_type=code&client_id=ferrite-dashboard\
+             &redirect_uri=https://ferrite.example.com/callback\
+             &scope=openid%20profile&code_challenge=abc&code_challenge_method=S256&state=ferrite"
+        );
+        assert_eq!(
+            endpoint(&oidc.authority, "token"),
+            "https://auth.example.com/realms/ferrite/protocol/openid-connect/token"
+        );
+    }
+
+    #[test]
+    fn user_name_comes_from_the_token() {
+        let tokens = |payload: &str| TokenSet {
+            access_token: format!("e30.{}.sig", base64url_encode(payload.as_bytes())),
+            id_token: None,
+            refresh_token: None,
+            expires_in: 300,
+            token_type: "Bearer".into(),
+        };
+        let name = |payload: &str| tokens(payload).user_name();
+        assert_eq!(
+            name(r#"{"name":"Jörg Ø","preferred_username":"joerg"}"#).as_deref(),
+            Some("joerg")
+        );
+        assert_eq!(name(r#"{"name":"Jörg Ø"}"#).as_deref(), Some("Jörg Ø"));
+        assert_eq!(name(r#"{"sub":"1"}"#), None);
+        assert_eq!(name("not json"), None);
+    }
 }

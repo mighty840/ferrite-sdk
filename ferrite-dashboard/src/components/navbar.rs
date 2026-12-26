@@ -1,4 +1,4 @@
-use crate::auth::AuthState;
+use crate::auth::{session, AuthState};
 use crate::Route;
 use dioxus::prelude::*;
 
@@ -209,14 +209,7 @@ pub fn Navbar() -> Element {
                             class: "text-gray-500 hover:text-ferrite-400 transition-colors p-1",
                             title: "Sign out",
                             onclick: move |_| {
-                                if let Some(storage) = web_sys::window()
-                                    .and_then(|w| w.session_storage().ok())
-                                    .flatten()
-                                {
-                                    let _ = storage.remove_item("ferrite_auth_token");
-                                    let _ = storage.remove_item("ferrite_auth_type");
-                                    let _ = storage.remove_item("ferrite_auth_user");
-                                }
+                                session::clear();
                                 if let Some(window) = web_sys::window() {
                                     let _ = window.location().reload();
                                 }

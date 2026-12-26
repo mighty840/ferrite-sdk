@@ -6,7 +6,8 @@ pub mod pages;
 
 use dioxus::prelude::*;
 
-use auth::{AuthModeInfo, AuthState, AuthToken, UserInfo};
+use auth::session::{self, Renewal};
+use auth::{discover, AuthState};
 use components::Navbar;
 use pages::*;
 
@@ -229,51 +230,24 @@ fn App() -> Element {
     let mut auth = auth_state;
     use_effect(move || {
         spawn(async move {
-            // Check session storage for existing auth
-            let stored = web_sys::window()
-                .and_then(|w| w.session_storage().ok())
-                .flatten()
-                .and_then(|s| {
-                    let auth_type = s.get_item("ferrite_auth_type").ok()??;
-                    let token = s.get_item("ferrite_auth_token").ok()??;
-                    let user = s.get_item("ferrite_auth_user").ok()??;
-                    Some((auth_type, token, user))
-                });
-
-            if let Some((auth_type, token, user)) = stored {
-                let auth_token = match auth_type.as_str() {
-                    "basic" => AuthToken::Basic(token),
-                    _ => AuthToken::Bearer(token),
-                };
-                auth.set(AuthState::Authenticated {
-                    user: UserInfo {
-                        name: user,
-                        email: None,
-                    },
-                    token: auth_token,
-                });
-                return;
-            }
-
-            // No stored session — discover auth mode from server
-            let client = api::ApiClient::new(&api::client::api_url());
-            match client.get_auth_mode().await {
-                Ok(mode_info) => {
-                    auth.set(AuthState::Unauthenticated {
-                        auth_mode: mode_info,
-                    });
+            // A token that ran out while the tab was closed is renewed first.
+            let state = match session::renew_if_due().await {
+                Renewal::Renewed(state) => Some(state),
+                Renewal::Ended => {
+                    session::clear();
+                    None
                 }
-                Err(_) => {
-                    // Fallback: assume basic auth if server unreachable
-                    auth.set(AuthState::Unauthenticated {
-                        auth_mode: AuthModeInfo {
-                            mode: "basic".into(),
-                            authority: None,
-                            client_id: None,
-                        },
-                    });
-                }
+                Renewal::NotDue | Renewal::Unreachable => session::load(),
+            };
+            let state = match state {
+                Some(state) => state,
+                None => discover().await,
+            };
+            // The callback page may have signed the user in meanwhile.
+            if *auth.peek() == AuthState::Loading {
+                auth.set(state);
             }
+            session::keep_alive(auth).await;
         });
     });
 

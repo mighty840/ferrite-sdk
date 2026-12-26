@@ -63,8 +63,9 @@ Create users in the `ferrite` realm and assign them the appropriate roles.
 3. After authentication, Keycloak redirects back with an authorization code
 4. The dashboard exchanges the code for tokens via the Keycloak token endpoint
 5. The access token (JWT) is stored in `sessionStorage` and sent as `Authorization: Bearer <token>` on every API call
-6. The server validates the JWT using cached JWKS keys (refreshed every 5 minutes), falling back to the userinfo endpoint if JWKS validation fails
-7. Roles are extracted from the `realm_access.roles` JWT claim
+6. The dashboard renews the token with the refresh token shortly before it ends. When Keycloak ends the session, the login page comes back
+7. The server validates the JWT using cached JWKS keys (refreshed every 5 minutes), falling back to the userinfo endpoint if JWKS validation fails
+8. Roles are extracted from the `realm_access.roles` JWT claim
 
 ## Device authentication
 
