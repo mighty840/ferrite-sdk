@@ -3,7 +3,8 @@
 //! - `/ingest/chunks` routes: optionally checked with `X-API-Key` if configured
 //! - `/ingest/elf` routes: always require authentication (API key, or a
 //!   provisioner/admin user)
-//! - `/auth/*` routes: never checked (auth discovery + login endpoints)
+//! - `/auth/mode`: never checked (auth discovery)
+//! - `/auth/me`: any signed-in user, auditors included
 //! - Device-facing OTA reads (`GET /ota/targets/:device_id`,
 //!   `GET /ota/firmware/:id/{download,manifest}`): `X-API-Key` when an ingest
 //!   key is configured, otherwise user auth
@@ -128,7 +129,10 @@ pub async fn require_auth(
                     .into_response();
             }
 
-            if claims.role == UserRole::Auditor && !(is_evidence && method == Method::GET) {
+            if claims.role == UserRole::Auditor
+                && path != "/auth/me"
+                && !(is_evidence && method == Method::GET)
+            {
                 return (
                     StatusCode::FORBIDDEN,
                     "Insufficient permissions: the auditor role can only read the evidence log",

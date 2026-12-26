@@ -91,6 +91,7 @@ Retention never touches the evidence log.
 |---|---|---|---|
 | GET | `/health` | Public | Server health check |
 | GET | `/auth/mode` | Public | Auth mode discovery |
+| GET | `/auth/me` | User | Name and role of the signed-in user |
 | GET | `/metrics/prometheus` | Public | Prometheus metrics |
 | GET | `/events/stream` | User | SSE live event stream |
 

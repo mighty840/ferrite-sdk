@@ -118,6 +118,28 @@ impl ApiClient {
         }
     }
 
+    /// The role the server gives the signed-in user.
+    pub async fn get_role(&self) -> Result<String, ApiError> {
+        #[derive(Deserialize)]
+        struct Me {
+            role: String,
+        }
+        let resp = self
+            .build_get(&format!("{}/auth/me", self.base_url))
+            .send()
+            .await
+            .map_err(|e| ApiError::Network(e.to_string()))?;
+        match resp.status().as_u16() {
+            200 => resp
+                .json::<Me>()
+                .await
+                .map(|me| me.role)
+                .map_err(|e| ApiError::Parse(e.to_string())),
+            401 => Err(ApiError::Unauthorized),
+            code => Err(ApiError::Server(format!("HTTP {}", code))),
+        }
+    }
+
     pub async fn list_devices(&self) -> Result<Vec<Device>, ApiError> {
         let url = format!("{}/devices", self.base_url);
         let resp = self
