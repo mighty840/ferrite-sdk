@@ -62,6 +62,9 @@ jobs:
       - name: Test – ferrite-server (integration)
         run: cargo test --locked -p ferrite-server --test integration -- --test-threads=1
 
+      - name: Test – ferrite-dashboard
+        run: cargo test --locked -p ferrite-dashboard
+
       - name: Clippy – ferrite-agent
         run: cargo clippy --locked -p ferrite-agent --all-targets -- -D warnings
 

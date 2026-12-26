@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::auth::{AuthModeInfo, AuthState, AuthToken, OidcClient, UserInfo};
+use crate::auth::{session, AuthModeInfo, AuthState, AuthToken, UserInfo};
 
 /// Login page that adapts to the server's auth mode.
 #[component]
@@ -53,22 +53,10 @@ fn KeycloakLogin(auth_mode: AuthModeInfo) -> Element {
                             let authority = authority.clone();
                             let client_id = client_id.clone();
                             spawn(async move {
-                                // Store OIDC config for the callback page
-                                if let Some(storage) = web_sys::window()
-                                    .and_then(|w| w.session_storage().ok())
-                                    .flatten()
-                                {
-                                    let _ = storage.set_item("ferrite_oidc_client_id", &client_id);
-                                    let _ = storage.set_item("ferrite_oidc_authority", &authority);
+                                session::store_provider(&client_id, &authority);
+                                if let Some(oidc) = session::provider() {
+                                    oidc.start_login().await;
                                 }
-
-                                let redirect_uri = web_sys::window()
-                                    .and_then(|w| w.location().origin().ok())
-                                    .unwrap_or_default()
-                                    + "/callback";
-
-                                let mut oidc = OidcClient::new(&client_id, &authority, &redirect_uri);
-                                oidc.start_login().await;
                             });
                         },
                         "Sign in with SSO"

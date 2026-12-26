@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use crate::auth::{AuthState, AuthToken, OidcClient, UserInfo};
+use crate::auth::{session, AuthState};
 use crate::Route;
 
 /// OIDC callback page — exchanges authorization code for token after Keycloak redirect.
@@ -13,72 +13,24 @@ pub fn CallbackPage(code: String, state: String) -> Element {
     use_effect(move || {
         let code = code.clone();
         spawn(async move {
-            // Retrieve OIDC config from session storage
-            let storage = web_sys::window()
-                .and_then(|w| w.session_storage().ok())
-                .flatten();
-
-            let (client_id, authority) = match &storage {
-                Some(s) => {
-                    let cid = s
-                        .get_item("ferrite_oidc_client_id")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    let auth = s
-                        .get_item("ferrite_oidc_authority")
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
-                    (cid, auth)
-                }
-                None => {
-                    error.set(Some("Session storage unavailable".into()));
-                    return;
-                }
-            };
-
-            if client_id.is_empty() || authority.is_empty() {
+            // Keycloak comes back without a code when it refuses.
+            if code.is_empty() {
+                error.set(Some("The identity provider refused the sign-in.".into()));
+                return;
+            }
+            let Some(oidc) = session::provider() else {
                 error.set(Some(
                     "Missing OIDC configuration. Please start login again.".into(),
                 ));
                 return;
-            }
-
-            let redirect_uri = web_sys::window()
-                .and_then(|w| w.location().origin().ok())
-                .unwrap_or_default()
-                + "/callback";
-
-            let oidc = OidcClient::new(&client_id, &authority, &redirect_uri);
-
+            };
             match oidc.handle_callback(&code).await {
-                Ok(token_set) => {
-                    // Store session
-                    if let Some(s) = &storage {
-                        let _ = s.set_item("ferrite_auth_token", &token_set.access_token);
-                        let _ = s.set_item("ferrite_auth_type", "bearer");
-                        let _ = s.set_item("ferrite_auth_user", "SSO User");
-                        // Clean up PKCE verifier and OIDC config
-                        let _ = s.remove_item("ferrite_pkce_verifier");
-                        let _ = s.remove_item("ferrite_oidc_client_id");
-                        let _ = s.remove_item("ferrite_oidc_authority");
-                    }
-
-                    auth_state.set(AuthState::Authenticated {
-                        user: UserInfo {
-                            name: "SSO User".into(),
-                            email: None,
-                        },
-                        token: AuthToken::Bearer(token_set.access_token),
-                    });
-
-                    // Navigate to dashboard
-                    navigator().push(Route::Dashboard {});
+                Ok(tokens) => {
+                    auth_state.set(session::store_tokens(tokens));
+                    // Replace: going back must not redeem the code again.
+                    navigator().replace(Route::Dashboard {});
                 }
-                Err(e) => {
-                    error.set(Some(format!("Authentication failed: {}", e)));
-                }
+                Err(e) => error.set(Some(format!("Authentication failed: {}", e.message))),
             }
         });
     });
