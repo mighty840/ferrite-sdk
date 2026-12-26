@@ -1619,6 +1619,13 @@ async fn auth_mode(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(state.config.mode_response())
 }
 
+/// GET /auth/me: who the request is signed in as, and with which role.
+async fn auth_me(
+    axum::Extension(claims): axum::Extension<crate::auth::UserClaims>,
+) -> impl IntoResponse {
+    Json(serde_json::json!({ "name": claims.name, "role": claims.role }))
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
     let allow_origin: AllowOrigin = match &state.config.cors_origin {
         Some(origin) => {
@@ -1655,6 +1662,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let mut app = Router::new()
         .route("/health", get(health))
         .route("/auth/mode", get(auth_mode))
+        .route("/auth/me", get(auth_me))
         .route("/ingest/chunks", post(ingest_chunks))
         .route(
             "/ingest/elf",
