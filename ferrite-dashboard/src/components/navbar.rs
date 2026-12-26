@@ -1,3 +1,4 @@
+use crate::api::client::authenticated_client;
 use crate::auth::{session, AuthState};
 use crate::Route;
 use dioxus::prelude::*;
@@ -6,6 +7,13 @@ use dioxus::prelude::*;
 pub fn Navbar() -> Element {
     let mut mobile_open = use_signal(|| false);
     let auth_state = use_context::<Signal<AuthState>>();
+
+    // Empty until the server has answered.
+    let role =
+        use_resource(
+            move || async move { authenticated_client(&auth_state()).get_role().await.ok() },
+        );
+    let role = role().flatten().unwrap_or_default();
 
     let user_initial = match &auth_state() {
         AuthState::Authenticated { user, .. } => user
@@ -202,7 +210,7 @@ pub fn Navbar() -> Element {
                             }
                             p {
                                 class: "text-[10px] text-gray-500 font-mono",
-                                "operator"
+                                "{role}"
                             }
                         }
                         button {

@@ -1384,6 +1384,29 @@ async fn admin_paths_are_for_admins_only() {
 }
 
 #[tokio::test]
+async fn auth_me_names_the_role() {
+    let base = spawn_server_with_env(vec![(
+        "BASIC_AUTH_USERS",
+        "audit:a1:auditor,view:v1:viewer,prov:p1:provisioner",
+    )])
+    .await;
+    let client = Client::new();
+    let url = format!("{base}/auth/me");
+    for (user, pass, role) in [
+        ("admin", "admin", "admin"),
+        ("prov", "p1", "provisioner"),
+        ("view", "v1", "viewer"),
+        ("audit", "a1", "auditor"),
+    ] {
+        let resp = client.get(&url).basic_auth(user, Some(pass)).send().await;
+        let me: serde_json::Value = resp.unwrap().json().await.unwrap();
+        assert_eq!(me, serde_json::json!({ "name": user, "role": role }));
+    }
+    let anon = client.get(&url).send().await.unwrap();
+    assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn device_type_comes_from_device_info() {
     use ferrite_sdk::chunks::{ChunkEncoder, DeviceType};
 
