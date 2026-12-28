@@ -3,9 +3,13 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use base64::Engine as _;
 use clap::Subcommand;
 use ed25519_compact::{KeyPair, Seed};
-use ferrite_sdk::ota_manifest::{key_id, signing_message, Manifest, SignedManifest, VERSION_LEN};
+use ferrite_sdk::ota_manifest::{
+    key_id, signing_message, Manifest, SignedManifest, BODY_LEN, SIGNATURE_LEN, SIGNING_CONTEXT,
+    VERSION_LEN,
+};
 use sha2::{Digest, Sha256};
 
 use crate::api::ApiClient;
@@ -66,6 +70,45 @@ pub enum OtaCommand {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Write the message to sign with a key held elsewhere, such as a hardware token (offline)
+    Prepare {
+        /// Public key of the signer: hex, or a hex, PEM or DER file
+        #[arg(long)]
+        pubkey: String,
+        /// Raw firmware image as the bootloader expects it (.bin, not ELF)
+        #[arg(long)]
+        firmware: PathBuf,
+        /// Firmware version string (max 32 bytes)
+        #[arg(long)]
+        version: String,
+        /// Build ID the firmware reports (decimal or 0x-prefixed hex)
+        #[arg(long, value_parser = parse_u64)]
+        build_id: u64,
+        /// Anti-rollback counter; devices reject manifests below their minimum
+        #[arg(long, default_value = "0")]
+        security_version: u32,
+        /// Output path of the message (default: `<firmware>.tosign`)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Turn a prepared message and its signature into a manifest (offline)
+    Attach {
+        /// Raw 64-byte Ed25519 signature of the prepared message
+        #[arg(long)]
+        signature: PathBuf,
+        /// Public key of the signer: hex, or a hex, PEM or DER file
+        #[arg(long)]
+        pubkey: String,
+        /// Firmware image the message was prepared for
+        #[arg(long)]
+        firmware: PathBuf,
+        /// Message from `ferrite ota prepare` (default: `<firmware>.tosign`)
+        #[arg(long)]
+        message: Option<PathBuf>,
+        /// Manifest output path (default: `<firmware>.manifest`)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Check a manifest and image against a public key (offline)
     Verify {
         /// Manifest file from `ferrite ota sign`
@@ -74,7 +117,7 @@ pub enum OtaCommand {
         /// Firmware image the manifest describes
         #[arg(long)]
         firmware: PathBuf,
-        /// Public key: a `.pub` file or 64 hex chars
+        /// Public key: hex, or a hex (`.pub`), PEM or DER file
         #[arg(long)]
         pubkey: String,
     },
@@ -131,16 +174,47 @@ pub fn run(cmd: &OtaCommand, client: &ApiClient, format: OutputFormat) -> Result
             let seed = read_seed(key)?;
             let image = read_file(firmware)?;
             let signed = sign_image(&seed, &image, version, *build_id, *security_version)?;
-            let out = out.clone().unwrap_or_else(|| manifest_path(firmware));
-            fs::write(&out, signed.to_bytes())
+            write_manifest(&signed, firmware, out.as_deref())?;
+        }
+        OtaCommand::Prepare {
+            pubkey,
+            firmware,
+            version,
+            build_id,
+            security_version,
+            out,
+        } => {
+            let public_key = read_public_key(pubkey)?;
+            let image = read_file(firmware)?;
+            let manifest =
+                manifest_for(&public_key, &image, version, *build_id, *security_version)?;
+            let out = out
+                .clone()
+                .unwrap_or_else(|| with_suffix(firmware, ".tosign"));
+            fs::write(&out, signing_message(&manifest.encode_body()))
                 .with_context(|| format!("failed to write {}", out.display()))?;
-            let m = signed.unverified();
-            println!("Signed {} ({} bytes)", firmware.display(), m.image_size);
-            println!("  version          {}", m.version);
-            println!("  build_id         {}", m.build_id);
-            println!("  security_version {}", m.security_version);
-            println!("  key_id           {}", hex::encode(m.key_id));
-            println!("Manifest: {}", out.display());
+            println!("Prepared {}", firmware.display());
+            print_manifest(&manifest);
+            println!("  public key       {}", hex::encode(public_key));
+            println!("To sign (Ed25519, not prehashed): {}", out.display());
+        }
+        OtaCommand::Attach {
+            signature,
+            pubkey,
+            firmware,
+            message,
+            out,
+        } => {
+            let message = message
+                .clone()
+                .unwrap_or_else(|| with_suffix(firmware, ".tosign"));
+            let signed = attach_signature(
+                &read_file(&message)?,
+                &read_file(signature)?,
+                &read_file(firmware)?,
+                &read_public_key(pubkey)?,
+            )?;
+            write_manifest(&signed, firmware, out.as_deref())?;
         }
         OtaCommand::Verify {
             manifest,
@@ -240,6 +314,20 @@ pub fn sign_image(
     build_id: u64,
     security_version: u32,
 ) -> Result<SignedManifest> {
+    let kp = KeyPair::from_seed(Seed::new(*seed));
+    let body = manifest_for(&kp.pk, image, version, build_id, security_version)?.encode_body();
+    let signature = kp.sk.sign(signing_message(&body), None);
+    SignedManifest::new(body, *signature).map_err(|e| anyhow::anyhow!("manifest: {e:?}"))
+}
+
+/// The manifest for `image`, to be signed with the key of `public_key`.
+fn manifest_for(
+    public_key: &[u8; 32],
+    image: &[u8],
+    version: &str,
+    build_id: u64,
+    security_version: u32,
+) -> Result<Manifest> {
     if version.len() > VERSION_LEN {
         bail!("version must be at most {VERSION_LEN} bytes");
     }
@@ -247,23 +335,41 @@ pub fn sign_image(
         bail!("version must not contain NUL");
     }
     let image_size = u32::try_from(image.len()).context("firmware image larger than 4 GiB")?;
-
-    let kp = KeyPair::from_seed(Seed::new(*seed));
-    let pk: [u8; 32] = *kp.pk;
     let mut v = heapless::String::new();
     v.push_str(version)
         .map_err(|_| anyhow::anyhow!("version too long"))?;
-    let manifest = Manifest {
+    Ok(Manifest {
         build_id,
         security_version,
         image_size,
         sha256: Sha256::digest(image).into(),
         version: v,
-        key_id: key_id(&pk),
-    };
-    let body = manifest.encode_body();
-    let signature = kp.sk.sign(signing_message(&body), None);
-    SignedManifest::new(body, *signature).map_err(|e| anyhow::anyhow!("manifest: {e:?}"))
+        key_id: key_id(public_key),
+    })
+}
+
+/// Build a manifest from a prepared message and a signature made elsewhere.
+/// Fails unless a device that trusts `public_key` would accept both and `image`.
+pub fn attach_signature(
+    message: &[u8],
+    signature: &[u8],
+    image: &[u8],
+    public_key: &[u8; 32],
+) -> Result<SignedManifest> {
+    let body = message
+        .strip_prefix(SIGNING_CONTEXT)
+        .and_then(|body| <[u8; BODY_LEN]>::try_from(body).ok())
+        .context("not a message from `ferrite ota prepare`")?;
+    let signature = <[u8; SIGNATURE_LEN]>::try_from(signature).map_err(|_| {
+        anyhow::anyhow!(
+            "the signature must be {SIGNATURE_LEN} raw bytes, not {}",
+            signature.len()
+        )
+    })?;
+    let signed =
+        SignedManifest::new(body, signature).map_err(|e| anyhow::anyhow!("message: {e:?}"))?;
+    verify_image(&signed, image, public_key)?;
+    Ok(signed)
 }
 
 /// Check signature, size and hash of `image` against `signed`.
@@ -278,9 +384,32 @@ pub fn verify_image(signed: &SignedManifest, image: &[u8], public_key: &[u8; 32]
         .map_err(|e| anyhow::anyhow!("image does not match manifest: {e:?}"))
 }
 
+fn write_manifest(signed: &SignedManifest, firmware: &Path, out: Option<&Path>) -> Result<()> {
+    let out = out.map_or_else(|| manifest_path(firmware), Path::to_path_buf);
+    fs::write(&out, signed.to_bytes())
+        .with_context(|| format!("failed to write {}", out.display()))?;
+    println!("Signed {}", firmware.display());
+    print_manifest(signed.unverified());
+    println!("Manifest: {}", out.display());
+    Ok(())
+}
+
+fn print_manifest(m: &Manifest) {
+    println!("  version          {}", m.version);
+    println!("  build_id         {}", m.build_id);
+    println!("  security_version {}", m.security_version);
+    println!("  image            {} bytes", m.image_size);
+    println!("  sha256           {}", hex::encode(m.sha256));
+    println!("  key_id           {}", hex::encode(m.key_id));
+}
+
 fn manifest_path(firmware: &Path) -> PathBuf {
-    let mut p = firmware.as_os_str().to_owned();
-    p.push(".manifest");
+    with_suffix(firmware, ".manifest")
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(suffix);
     PathBuf::from(p)
 }
 
@@ -298,9 +427,38 @@ fn read_public_key(arg: &str) -> Result<[u8; 32]> {
     if let Ok(key) = parse_hex32(arg.trim()) {
         return Ok(key);
     }
-    let text =
-        fs::read_to_string(arg).with_context(|| format!("failed to read public key {arg}"))?;
-    parse_hex32(text.trim()).with_context(|| format!("{arg} is not a public key"))
+    let bytes = fs::read(arg).with_context(|| format!("failed to read public key {arg}"))?;
+    parse_public_key(&bytes).with_context(|| format!("{arg} is not an Ed25519 public key"))
+}
+
+/// Everything before the key in a DER-encoded Ed25519 public key (RFC 8410).
+const ED25519_SPKI: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// Reads a public key file: hex as `ferrite ota keygen` writes it, or PEM or DER
+/// as OpenSSL and hardware tokens export it.
+fn parse_public_key(bytes: &[u8]) -> Result<[u8; 32]> {
+    let from_der = |der: &[u8]| {
+        der.strip_prefix(&ED25519_SPKI)
+            .and_then(|key| <[u8; 32]>::try_from(key).ok())
+            .context("a public key, but not for Ed25519")
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return from_der(bytes);
+    };
+    let pem = text
+        .trim()
+        .strip_prefix("-----BEGIN PUBLIC KEY-----")
+        .and_then(|rest| rest.strip_suffix("-----END PUBLIC KEY-----"));
+    match pem {
+        Some(body) => {
+            let body: String = body.split_whitespace().collect();
+            from_der(&base64::engine::general_purpose::STANDARD.decode(body)?)
+        }
+        // DER can happen to be valid UTF-8.
+        None => from_der(bytes).or_else(|_| parse_hex32(text.trim())),
+    }
 }
 
 fn parse_hex32(s: &str) -> Result<[u8; 32]> {
@@ -370,6 +528,83 @@ mod tests {
         let signed = sign_image(&SEED, &image, "1.0.0", 1, 0).unwrap();
         assert!(verify_image(&signed, &[0xEF; 1000], &public_key()).is_err());
         assert!(verify_image(&signed, &image, &[9; 32]).is_err());
+    }
+
+    /// `prepare`, and a signature as an external signer makes it.
+    fn prepared(image: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let manifest = manifest_for(&public_key(), image, "1.0.0", 0xABCD, 4).unwrap();
+        let message = signing_message(&manifest.encode_body());
+        let signature = KeyPair::from_seed(Seed::new(SEED)).sk.sign(message, None);
+        (message.to_vec(), signature.to_vec())
+    }
+
+    #[test]
+    fn attached_signature_gives_the_same_manifest_as_sign() {
+        let image = vec![0xEE; 1000];
+        let (message, signature) = prepared(&image);
+        let attached = attach_signature(&message, &signature, &image, &public_key()).unwrap();
+        let signed = sign_image(&SEED, &image, "1.0.0", 0xABCD, 4).unwrap();
+        assert_eq!(attached.to_bytes(), signed.to_bytes());
+    }
+
+    #[test]
+    fn attach_refuses_what_a_device_would_refuse() {
+        let image = vec![0xEE; 1000];
+        let (message, signature) = prepared(&image);
+        let attach =
+            |m: &[u8], s: &[u8], i: &[u8], k: &[u8; 32]| attach_signature(m, s, i, k).is_err();
+        let other_key = *KeyPair::from_seed(Seed::new([4; 32])).pk;
+        assert!(attach(&message, &signature, &[0xEF; 1000], &public_key()));
+        assert!(attach(&message, &signature, &image, &other_key));
+        for at in 0..message.len() {
+            let mut changed = message.clone();
+            changed[at] ^= 1;
+            assert!(
+                attach(&changed, &signature, &image, &public_key()),
+                "byte {at}"
+            );
+        }
+        for at in 0..signature.len() {
+            let mut changed = signature.clone();
+            changed[at] ^= 1;
+            assert!(
+                attach(&message, &changed, &image, &public_key()),
+                "byte {at}"
+            );
+        }
+        let hex = hex::encode(&signature);
+        assert!(attach(&message, hex.as_bytes(), &image, &public_key()));
+        assert!(attach(&message[1..], &signature, &image, &public_key()));
+    }
+
+    #[test]
+    fn public_keys_are_read_as_hex_pem_and_der() {
+        // The key pair of RFC 8410, section 10.
+        let pem = "-----BEGIN PUBLIC KEY-----\n\
+                   MCowBQYDK2VwAyEAGb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE=\n\
+                   -----END PUBLIC KEY-----\n";
+        let key = parse_hex32("19bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1")
+            .unwrap();
+        assert_eq!(parse_public_key(pem.as_bytes()).unwrap(), key);
+        assert_eq!(
+            parse_public_key(pem.replace('\n', "\r\n").as_bytes()).unwrap(),
+            key
+        );
+        assert_eq!(
+            parse_public_key(format!("{}\n", hex::encode(key)).as_bytes()).unwrap(),
+            key
+        );
+        for key in [key, [0x41; 32]] {
+            let der = [&ED25519_SPKI[..], &key].concat();
+            assert_eq!(parse_public_key(&der).unwrap(), key);
+            // X25519 has another algorithm number.
+            let mut other = der.clone();
+            other[8] = 0x6e;
+            assert!(parse_public_key(&other).is_err());
+            assert!(parse_public_key(&der[..43]).is_err());
+        }
+        assert!(parse_public_key(b"").is_err());
+        assert!(parse_public_key(&pem.as_bytes()[..60]).is_err());
     }
 
     #[test]
