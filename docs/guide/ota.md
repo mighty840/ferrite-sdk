@@ -17,6 +17,8 @@ ferrite ota keygen --out ota.key
 
 This writes `ota.key` (secret, mode `0600`) and `ota.key.pub`, and prints the public key as a server setting and as a Rust constant for the firmware. Keep `ota.key` offline or in your CI's secret store, and never commit it.
 
+To keep the key on a hardware token instead, create it there and see [Sign with a hardware token](#sign-with-a-hardware-token).
+
 ## 2. Trust the key on the server
 
 ```bash
@@ -42,6 +44,29 @@ ferrite ota upload --firmware app.bin          # picks up app.bin.manifest
 ```
 
 `--build-id` must be the build ID the new firmware reports, so devices and campaigns can tell builds apart. Version, build ID and signer of the stored artifact come from the signed manifest, not from request headers.
+
+### Sign with a hardware token
+
+`ferrite ota sign` needs the secret key in a file. When it is held elsewhere, on a token or an HSM that never gives it out, sign in three steps:
+
+```bash
+# 1. Write the message to sign → app.bin.tosign
+ferrite ota prepare --pubkey signer.pem --firmware app.bin \
+  --version 1.4.0 --build-id 0x5f3a9c21 --security-version 2
+
+# 2. Sign it with the tool of your token → app.bin.sig. With a key in OpenSSL:
+openssl pkeyutl -sign -rawin -inkey signer.key -in app.bin.tosign -out app.bin.sig
+
+# 3. Check everything and write the manifest → app.bin.manifest
+ferrite ota attach --signature app.bin.sig --pubkey signer.pem --firmware app.bin
+```
+
+`--pubkey` takes hex, or a file with hex, PEM or DER. `prepare` prints the key as hex for `OTA_TRUSTED_KEYS`.
+
+- The token must support **Ed25519** and sign the 127-byte message itself, not a hash of it (not Ed25519ph). The signature is 64 raw bytes.
+- `attach` writes a manifest only when the signature, the key and the image fit together.
+- A token signs whatever it is given. Run `prepare` and the signing on a machine you trust, and compare the SHA-256 that `prepare` prints with the one of your build.
+- With two tokens, let each make its own key and trust both public keys. If one is lost, the other still signs, and no copy of a secret key exists.
 
 ## 4. Verify on the device
 

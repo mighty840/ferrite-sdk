@@ -15,6 +15,7 @@ contain breaking changes.
 - `examples/retained-ram`: ferrite's boot counter across software resets, a fresh start in a new QEMU process, and constructed power-up noise that `init()` clears. CI runs it.
 - `examples/fault-record`: the whole fault record printed after the reset, for an undefined instruction and for an MPU-protected read that fills MMFAR, in QEMU. CI runs it.
 - Server: `GET /auth/me` returns the signed-in user's name and role, for every role. The dashboard shows the role in its sidebar, which said "operator" for everyone.
+- CLI: `ferrite ota prepare` and `ferrite ota attach` sign firmware with a key the CLI never sees, such as one on a hardware token: `prepare` writes the message, any Ed25519 tool signs it, `attach` checks it and writes the manifest. `--pubkey` also reads PEM and DER files. See [Sign with a hardware token](docs/guide/ota.md#sign-with-a-hardware-token).
 
 ### Changed (breaking)
 - In Basic auth mode, `ferrite-server serve` refuses to start without `BASIC_AUTH_PASS` instead of falling back to `admin`/`admin`. Set `BASIC_AUTH_PASS=admin` for local development; the server logs a warning for that password.
