@@ -74,6 +74,13 @@ enum Command {
         /// Output file path
         #[arg(long, default_value = "./ferrite-backup.db")]
         output: PathBuf,
+        /// Also copy the evidence log (`--evidence-db`) to this file
+        #[arg(long)]
+        evidence_output: Option<PathBuf>,
+        /// Also copy the device credentials (`--credentials-db`) to this file.
+        /// It holds every device's key: keep it private
+        #[arg(long)]
+        credentials_output: Option<PathBuf>,
     },
 }
 
@@ -240,12 +247,25 @@ async fn main() -> anyhow::Result<()> {
             let st = state.store.lock().await;
             report::print_metrics(&st)?;
         }
-        Command::Backup { output } => {
+        Command::Backup {
+            output,
+            evidence_output,
+            credentials_output,
+        } => {
             tracing::info!("Creating database backup at {}", output.display());
             let st = state.store.lock().await;
             let bytes = st.backup_to_bytes()?;
             std::fs::write(&output, bytes)?;
             tracing::info!("Backup complete: {}", output.display());
+            for (src, dest) in [
+                (&evidence_path, evidence_output),
+                (&credentials_path, credentials_output),
+            ] {
+                if let Some(dest) = dest {
+                    ferrite_server::backup::backup_sqlite_file(src, &dest)?;
+                    tracing::info!("Backup complete: {} -> {}", src.display(), dest.display());
+                }
+            }
         }
     }
 
