@@ -70,10 +70,13 @@ ferrite-server --db /data/ferrite.db                              # → /data/ev
 ferrite-server --db /data/ferrite.db --evidence-db /audit/evidence.db
 ```
 
-Keep it on durable storage and include it in your backups. `GET /admin/backup` covers only the main database. Copy the evidence log with SQLite's online backup while the server runs:
+Keep it on durable storage and include it in your backups. `GET /admin/backup` covers only the main database. `ferrite-server backup` copies all three databases with SQLite's online backup, also while the server runs (same `--db` and, if set, `--evidence-db` / `--credentials-db` as the server):
 
 ```bash
-sqlite3 /data/evidence.db ".backup '/backups/evidence-$(date +%F).db'"
+ferrite-server --db /data/ferrite.db backup \
+  --output /backups/ferrite.db \
+  --evidence-output /backups/evidence.db \
+  --credentials-output /backups/credentials.db
 ```
 
 Nothing purges the log. Deleting the file starts a new chain from genesis, and every earlier export then stops matching it.

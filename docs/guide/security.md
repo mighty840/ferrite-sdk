@@ -46,7 +46,7 @@ Gateways forward sealed chunks unchanged and never hold device keys. The server 
 
 **Replay protection** works per key and boot epoch: the server remembers the last 4096 counters of each of a device's 32 most recent boots, so chunks that arrive late or out of order (a gateway draining its buffer) are still accepted once. Anything older is rejected.
 
-**Storage:** keys live in `credentials.db` next to the main database (`--credentials-db` to move it), created with mode `0600`. Retention and the demo reset don't touch it. It holds every device's key, so keep it private and back it up separately; `GET /admin/backup` covers only the main database.
+**Storage:** keys live in `credentials.db` next to the main database (`--credentials-db` to move it), created with mode `0600`. Retention and the demo reset don't touch it. It holds every device's key, so keep it private and back it up separately: `GET /admin/backup` covers only the main database, `ferrite-server backup --credentials-output <file>` copies it consistently while the server runs and keeps its 0600 mode.
 
 ## Shared-key encryption
 
