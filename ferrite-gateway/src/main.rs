@@ -60,7 +60,16 @@ struct Cli {
     /// default ferrite-gateway.db)
     #[arg(long)]
     buffer_db: Option<String>,
+
+    /// Maximum size of the buffer database in MiB; when it is full, the oldest
+    /// entries are dropped (overrides GATEWAY_BUFFER_MAX_MB env var; default 64)
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    buffer_max_mb: Option<u32>,
 }
+
+/// A batch is sent once it has this many bytes, so a flood cannot grow it in
+/// memory. Far more than one upload, and it fits the smallest buffer.
+const MAX_BATCH: usize = 256 * 1024;
 
 impl Cli {
     /// Flags given on the command line win over the environment; flags left
@@ -80,6 +89,9 @@ impl Cli {
         }
         if let Some(path) = &self.buffer_db {
             config.buffer_db = path.clone();
+        }
+        if let Some(max) = self.buffer_max_mb {
+            config.buffer_max_mb = max;
         }
     }
 }
@@ -109,7 +121,10 @@ async fn main() -> Result<()> {
         warn!("Server is not reachable — chunks will be buffered");
     }
 
-    let buffer = ChunkBuffer::open(&config.buffer_db)?;
+    let buffer = ChunkBuffer::open(
+        &config.buffer_db,
+        u64::from(config.buffer_max_mb) * 1024 * 1024,
+    )?;
     let buffered_count = buffer.count()?;
     if buffered_count > 0 {
         info!("{} chunks buffered from previous session", buffered_count);
@@ -175,8 +190,9 @@ async fn main() -> Result<()> {
             tokio::time::timeout(std::time::Duration::from_millis(200), chunk_rx.recv()).await
         {
             batch.extend_from_slice(&next.raw);
-            // Cap batch time to avoid holding chunks too long
-            if batch_start.elapsed() > std::time::Duration::from_secs(2) {
+            // Cap batch time and size to avoid holding chunks too long or too many
+            if batch_start.elapsed() > std::time::Duration::from_secs(2) || batch.len() >= MAX_BATCH
+            {
                 break;
             }
         }
@@ -235,6 +251,7 @@ mod tests {
     fn from_env_file() -> GatewayConfig {
         GatewayConfig {
             buffer_db: "/var/lib/ferrite/from-env.db".into(),
+            buffer_max_mb: 5,
             #[cfg(feature = "usb")]
             usb_baud: 230400,
             ..GatewayConfig::default()
@@ -246,6 +263,7 @@ mod tests {
         let mut config = from_env_file();
         Cli::parse_from(["ferrite-gateway"]).apply(&mut config);
         assert_eq!(config.buffer_db, "/var/lib/ferrite/from-env.db");
+        assert_eq!(config.buffer_max_mb, 5);
         #[cfg(feature = "usb")]
         assert_eq!(config.usb_baud, 230400);
     }
@@ -253,12 +271,19 @@ mod tests {
     #[test]
     fn flags_given_override_the_environment() {
         let mut config = from_env_file();
-        let mut args = vec!["ferrite-gateway", "--buffer-db", "cli.db"];
+        let mut args = vec![
+            "ferrite-gateway",
+            "--buffer-db",
+            "cli.db",
+            "--buffer-max-mb",
+            "9",
+        ];
         if cfg!(feature = "usb") {
             args.extend(["--usb-baud", "9600"]);
         }
         Cli::parse_from(args).apply(&mut config);
         assert_eq!(config.buffer_db, "cli.db");
+        assert_eq!(config.buffer_max_mb, 9);
         #[cfg(feature = "usb")]
         assert_eq!(config.usb_baud, 9600);
     }

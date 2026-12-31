@@ -20,6 +20,9 @@ pub struct GatewayConfig {
     /// Path to SQLite buffer database for offline queueing.
     pub buffer_db: String,
 
+    /// Maximum size of the buffer database in MiB, at least 1.
+    pub buffer_max_mb: u32,
+
     /// USB serial port paths (e.g. "/dev/ttyACM0", "/dev/ttyACM1").
     #[cfg(feature = "usb")]
     pub usb_ports: Vec<String>,
@@ -40,6 +43,7 @@ impl Default for GatewayConfig {
             auth_pass: None,
             api_key: None,
             buffer_db: "ferrite-gateway.db".to_string(),
+            buffer_max_mb: 64,
             #[cfg(feature = "usb")]
             usb_ports: Vec::new(),
             #[cfg(feature = "usb")]
@@ -82,6 +86,15 @@ impl GatewayConfig {
         }
         if let Ok(v) = std::env::var("GATEWAY_BUFFER_DB") {
             cfg.buffer_db = v;
+        }
+        if let Ok(v) = std::env::var("GATEWAY_BUFFER_MAX_MB") {
+            match v.parse() {
+                Ok(n) if n > 0 => cfg.buffer_max_mb = n,
+                _ => tracing::warn!(
+                    "GATEWAY_BUFFER_MAX_MB={v:?} is not a number above 0, using {}",
+                    cfg.buffer_max_mb
+                ),
+            }
         }
         #[cfg(feature = "usb")]
         {

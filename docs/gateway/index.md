@@ -23,7 +23,7 @@ The gateway receives raw binary chunks from connected devices via 4 transport ch
 - **USB CDC/VCP serial** — reads chunks from multiple USB-connected devices at configurable baud rate, sets DTR for CDC devices
 - **HTTP ingest** — accepts chunk POSTs from Ethernet/WiFi devices on a configurable port (industrial edge pattern)
 - **Chunk batching** — groups chunks from the same upload session (200ms window) into a single server POST, preserving DeviceInfo context
-- **Offline buffering** — SQLite queue persists chunks across gateway restarts
+- **Offline buffering** — SQLite queue persists chunks across gateway restarts. It has a maximum size (64 MiB by default); when it is full, the oldest entries are dropped and the log says so
 - **Automatic retry** — exponential backoff with health check polling
 - **API key auth** — includes `X-API-Key` header if configured
 
@@ -67,6 +67,7 @@ ferrite-gateway \
 | `--ble` | false | Enable BLE scanning |
 | `--http-ingest-port` | `4001` | HTTP ingest listener port (0 = disabled) |
 | `--buffer-db` | `GATEWAY_BUFFER_DB` env, else `ferrite-gateway.db` | SQLite buffer path |
+| `--buffer-max-mb` | `GATEWAY_BUFFER_MAX_MB` env, else `64` | Maximum size of the buffer file in MiB. SQLite's write-ahead log beside it takes a few MiB more |
 
 A flag given on the command line wins over its environment variable.
 
@@ -82,6 +83,7 @@ The gateway also reads a `.env` file in its working directory.
 | `USB_PORTS` | Comma-separated USB serial port paths (or a single `USB_PORT`) |
 | `USB_BAUD` | USB baud rate (overridden by `--usb-baud`) |
 | `GATEWAY_BUFFER_DB` | SQLite buffer path (overridden by `--buffer-db`) |
+| `GATEWAY_BUFFER_MAX_MB` | Maximum size of the buffer file in MiB (overridden by `--buffer-max-mb`) |
 | `GATEWAY_MAX_RETRIES` | HTTP forwarding attempts per request (default 3) |
 
 ## Chunk framing
