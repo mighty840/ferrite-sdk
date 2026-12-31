@@ -22,6 +22,7 @@ The gateway receives raw binary chunks from connected devices via 4 transport ch
 - **BLE scanning** — discovers ferrite devices by GATT service UUID or device name, subscribes to chunk notifications
 - **USB CDC/VCP serial** — reads chunks from multiple USB-connected devices at configurable baud rate, sets DTR for CDC devices
 - **HTTP ingest** — accepts chunk POSTs from Ethernet/WiFi devices on a configurable port (industrial edge pattern)
+- **Connection limits** — the HTTP ingest port has at most 128 connections open, 16 of them from one address, and answers `503` or closes the rest. A device has 10 seconds to send its request and 10 minutes for the whole connection
 - **Chunk batching** — groups chunks from the same upload session (200ms window) into a single server POST, preserving DeviceInfo context
 - **Offline buffering** — SQLite queue persists chunks across gateway restarts. It has a maximum size (64 MiB by default); when it is full, the oldest entries are dropped and the log says so
 - **Automatic retry** — exponential backoff with health check polling
