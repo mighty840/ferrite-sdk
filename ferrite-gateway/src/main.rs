@@ -6,6 +6,7 @@ mod backoff;
 mod ble_scanner;
 mod buffer;
 mod config;
+mod connections;
 mod forwarder;
 mod framing;
 mod http_ingest;
